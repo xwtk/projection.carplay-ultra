@@ -303,6 +303,8 @@ final class VehicleState {
      * has no rear temperature, so it mirrors the driver's.
      */
     static volatile boolean rearZone = true;
+    /** false for a car with no rear seat heat (CarClimate.bodySeats): the rear seat controls are left out */
+    static volatile boolean rearSeats = true;
 
     /** a read-only copy of the driver's Temperature service for the rear row */
     @SuppressWarnings("unchecked")
@@ -476,6 +478,33 @@ final class VehicleState {
         return moved == 0 ? null : OpackCodec.encode(list);
     }
 
+    /** the driver's and passenger's temperature (iid 520 / 534) published from lo to hi (null if neither is there) */
+    @SuppressWarnings("unchecked")
+    static byte[] withTemperatureRange(byte[] accessories, double lo, double hi) {
+        Object list = OpackCodec.decode(accessories);
+        if (!(list instanceof List)) return null;
+        int set = 0;
+        for (Object a : (List<Object>) list) {
+            Object services = a instanceof Map ? ((Map<Object, Object>) a).get("services") : null;
+            if (!(services instanceof List)) continue;
+            for (Object s : (List<Object>) services) {
+                if (!(s instanceof Map)) continue;
+                Object chars = ((Map<Object, Object>) s).get("characteristics");
+                if (!(chars instanceof List)) continue;
+                for (Object o : (List<Object>) chars) {
+                    Map<Object, Object> c = (Map<Object, Object>) o;
+                    Long iid = OpackCodec.asLong(c.get("iid"));
+                    if (iid != null && (iid == DRIVER_TARGET || iid == PASSENGER_TARGET) && c.containsKey("minimumValue")) {
+                        c.put("minimumValue", lo);
+                        c.put("maximumValue", hi);
+                        set++;
+                    }
+                }
+            }
+        }
+        return set == 0 ? null : OpackCodec.encode(list);
+    }
+
     /** the description with the extra seat and wheel services (null if there is no seat heating or climate service to copy) */
     @SuppressWarnings("unchecked")
     static byte[] withExtras(byte[] accessories, Map<Long, Object> values) {
@@ -502,7 +531,9 @@ final class VehicleState {
         if (seatTemplate == null || climateServices == null) return null;
         if (coolingLayout && (passengerSeat == null || zoneTemplate == null)) return null;
         // the rear copies are made before the front seats are opened to cooling, so they stay heat only
-        if (coolingLayout && rowRear && !twoRear) {
+        if (!rearSeats) {
+            // none
+        } else if (coolingLayout && rowRear && !twoRear) {
             seatServices.add(seatCopy(seatTemplate, 1033, "seat_2ndRow", 2, false, values));
         } else {
             seatServices.add(seatCopy(seatTemplate, 1033, "seat_2ndRow_left", 2, false, values));
@@ -539,6 +570,10 @@ final class VehicleState {
         for (int i = 0; i < VsData.NAME_IIDS.length; i++) names.put((long) VsData.NAME_IIDS[i], VsData.NAMES[i]);
         for (int i = 0; i < VsData.CONTROL_IIDS.length; i++) controls.put((long) VsData.CONTROL_IIDS[i], VsData.CONTROL_NAMES[i]);
         byte[] acc = VsData.bytes(VsData.ACCESSORIES);
+        if (ClimateMap.newRange) {
+            byte[] ranged = withTemperatureRange(acc, ClimateMap.LO, ClimateMap.HI);
+            if (ranged != null) acc = ranged;
+        }
         // no radio on this car: no current media source, so Ultra doesn't open on LIVI's DAB radio
         acc = withoutCurrentSource(acc);
         values.put(NOW_PLAYING_SOURCE, "");
@@ -1005,7 +1040,7 @@ final class VehicleState {
     }
 
     private void runMaxAc(Map<Object, Object> written, Map<Object, Object> changed) {
-        Object[][] takes = { { DRIVER_TARGET, TEMPERATURE_LO }, { PASSENGER_TARGET, TEMPERATURE_LO },
+        Object[][] takes = { { DRIVER_TARGET, ClimateMap.LO }, { PASSENGER_TARGET, ClimateMap.LO },
                 { COMPRESSOR, true }, { RECIRCULATION, true }, { FAN_LEVEL, 7L }, { FAN_ON, true },
                 { FAN_AUTO, false }, { AUTO_CLIMATE, false } };
         Object max = find(written, MAX_AC);

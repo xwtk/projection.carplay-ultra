@@ -4,13 +4,13 @@ id=projection.carplay-ultra
 name=CarPlay Ultra
 favicon=files/icon.png
 type=application,service
-package-version=1.0.1
+package-version=1.0.2
 short-desc="The car's climate and vehicle panel in CarPlay."
 detailed-desc="CarPlay Ultra:
 - The car's climate in CarPlay, both ways
 - The vehicle panel and themes
 Needs wireless CarPlay and iOS 26 or later. On once installed; EPP, if installed, can turn it off. Made for the Ioniq 6."
-changelog="Package icon"
+changelog="Elantra: body-module seats, wheel heater, LO 17-27 HI, fresh air"
 os=any
 models=any
 depends=usb-handler@>=1.17.3,projection.carplay-aa@>=1.0.0,!enhanced.projection@<=3.99

@@ -70,6 +70,23 @@ final class CarClimate extends Thread implements VehicleState.Car {
     static final int txWheelStep2 = CarApi.code(CarApi.USM, "getSWRC_SteeringwheelHeatIndStep2", "()I");
     /** the stock Climate app's wheel button: 1 while the finger is down, 0 when it lifts (a press of a toggle) */
     static final int txSetWheel = CarApi.code(CarApi.USM, "setSWRC_SteeringwheelWarmerSet", "(I)V");
+    /**
+     * Cars whose front seat heat is on the body module, not USMService (Elantra CN7, 2026-12-12): there the USM
+     * seat calls and options read -1, and BCMService has the states (2 off, 6 low, 7 medium, 8 high, the same
+     * numbers) and an option (2 on that car). USMService's setters still set the seats.
+     */
+    static final int txBodyDriverSeat = CarApi.code(CarApi.BCM, "getDrvSeatHeatState", "()I");
+    static final int txBodyPassengerSeat = CarApi.code(CarApi.BCM, "getAstSeatHeatState", "()I");
+    static final int txBodyDriverSeatOption = CarApi.code(CarApi.BCM, "getDrvSeatHeatOption", "()I");
+    static final int txDriverSeatOption = CarApi.code(CarApi.USM, "getFrontSeatHeat_DrvOption", "()I");
+    /**
+     * the wheel heater's on/off command (1 on, 0 off), only for a car whose wheel heater state USMService can't
+     * read (Elantra CN7: the indicator steps read -1 and a press of setSWRC_SteeringwheelWarmerSet does nothing
+     * there; this command keeps the heater on, 2026-12-12). Not used where the state can be read (see setWheel).
+     */
+    static final int txVrWheel = CarApi.code(CarApi.VR, "set_StrgWhlHeated_Cmd_AVN", "(I)V");
+    /** DATCService's temperature table: true on the Elantra CN7 (LO, 17-27 °C, HI; 2026-12-16) */
+    static final int txNewTempRange = CarApi.code(CarApi.DATC, "isNewTempRange", "()Z");
     /** the listeners are answered by hand, so only when they are exactly the ones this was written for */
     static final boolean datcListenerOk = CarApi.DATC_LISTENER_PRINT.equals(CarApi.fingerprint(CarApi.DATC_LISTENER));
     static final boolean bcmListenerOk = CarApi.BCM_LISTENER_PRINT.equals(CarApi.fingerprint(CarApi.BCM_LISTENER));
@@ -86,6 +103,9 @@ final class CarClimate extends Thread implements VehicleState.Car {
     private final Binder bodyToken = new Binder();
     private IBinder bcm;
     private boolean bodyTried;
+    /** the wheel heater's state from the body listener (-1 none yet); followed once it has been seen to change */
+    private int wheelSeen = -1;
+    private boolean wheelLive;
 
     /**
      * BCMService's listener, answered exactly as the stock com.hkmc.bcm.IBCMListener.Stub (automotive.jar,
@@ -375,6 +395,20 @@ final class CarClimate extends Thread implements VehicleState.Car {
                 r.wheel = wheelOn(usm);
             }
         }
+        if (r.driverSeat < 0) r.driverSeat = bodySeat(txBodyDriverSeat);
+        if (r.passengerSeat < 0) r.passengerSeat = bodySeat(txBodyPassengerSeat);
+        if (ClimateMap.extras && r.wheel < 0 && txVrWheel >= 0) {
+            // no state from USMService: the body listener's (onRemoteTeleHeatingStatusChanged), once it has changed
+            // (on the Elantra it then follows the car's own button; a value that never changes is left out)
+            watchBody();
+            int w = body.wheel;
+            if (w >= 0 && w != wheelSeen) {
+                if (wheelSeen >= 0) wheelLive = true;
+                wheelSeen = w;
+                out.log("CAR body wheel heater state " + w);
+            }
+            if (wheelLive && w >= 0) r.wheel = w > 0 ? 1 : 0;
+        }
         if (rearDefrost) {
             watchBody();
             r.rearDefog = body.defogger;
@@ -496,8 +530,9 @@ final class CarClimate extends Thread implements VehicleState.Car {
      * and swallowed the next press, from CarPlay and from the car's own screen alike (2026-11-18).
      */
     boolean setWheel(boolean want) throws Exception {
-        if (txSetWheel < 0 || txWheelStep1 < 0) throw new IllegalStateException("this firmware has no steering wheel heater calls");
         IBinder usm = service(USM);
+        if (txVrWheel >= 0 && (txSetWheel < 0 || txWheelStep1 < 0 || usm == null || wheelOn(usm) < 0)) return vrWheel(want);
+        if (txSetWheel < 0 || txWheelStep1 < 0) throw new IllegalStateException("this firmware has no steering wheel heater calls");
         if (usm == null) throw new IllegalStateException("no " + USM);
         int now = wheelOn(usm);
         long sincePress = android.os.SystemClock.elapsedRealtime() - wheelPressedAt;
@@ -511,6 +546,23 @@ final class CarClimate extends Thread implements VehicleState.Car {
             Thread.sleep(WHEEL_PRESS_MS);
         } finally {
             wheelButton(usm, 0);
+        }
+        return true;
+    }
+
+    /** the wheel heater on or off through VRService (txVrWheel), for a car whose wheel heater state can't be read */
+    boolean vrWheel(boolean want) throws Exception {
+        IBinder vr = service(VR_SERVICE);
+        if (vr == null) throw new IllegalStateException("no " + VR_SERVICE);
+        Parcel data = Parcel.obtain(), reply = Parcel.obtain();
+        try {
+            data.writeInterfaceToken(VR_IFACE);
+            data.writeInt(want ? 1 : 0);
+            vr.transact(txVrWheel, data, reply, 0);
+            reply.readException();
+        } finally {
+            data.recycle();
+            reply.recycle();
         }
         return true;
     }
@@ -572,6 +624,51 @@ final class CarClimate extends Thread implements VehicleState.Car {
         } finally {
             data.recycle();
             reply.recycle();
+        }
+    }
+
+    /** a no-argument int call on a car service; -1 if it can't be read */
+    static int read(IBinder b, String iface, int code) {
+        if (b == null || code < 0) return -1;
+        Parcel data = Parcel.obtain(), reply = Parcel.obtain();
+        try {
+            data.writeInterfaceToken(iface);
+            b.transact(code, data, reply, 0);
+            reply.readException();
+            return reply.readInt();
+        } catch (Throwable t) {
+            return -1;
+        } finally {
+            data.recycle();
+            reply.recycle();
+        }
+    }
+
+    /** a front seat's heat state from BCMService (txBodyDriverSeat / txBodyPassengerSeat); -1 if it can't be read */
+    static int bodySeat(int code) {
+        try {
+            return code < 0 ? -1 : read(service(BCM), BCM_IFACE, code);
+        } catch (Throwable t) {
+            return -1;
+        }
+    }
+
+    /** true for a car whose front seat heat is on the body module (no USM option, a BCM one): no ventilated or rear heated seats */
+    static boolean bodySeats() {
+        try {
+            if (read(service(USM), USM_IFACE, txDriverSeatOption) >= 0) return false;
+            return read(service(BCM), BCM_IFACE, txBodyDriverSeatOption) > 0;
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    /** DATCService's isNewTempRange (txNewTempRange); false if it can't be read */
+    static boolean newTempRange() {
+        try {
+            return read(service(DATC), DATC_IFACE, txNewTempRange) == 1;
+        } catch (Throwable t) {
+            return false;
         }
     }
 

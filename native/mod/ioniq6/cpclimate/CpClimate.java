@@ -154,6 +154,21 @@ public final class CpClimate {
             VehicleState.rowRear = "c".equals(layout);
             VehicleState.twoRear = "d".equals(layout);
             m.log("seat controls: " + ("off".equals(layout) ? "off" : "c".equals(layout) ? "rear row as one seat" : "rear left and right"));
+            // the car's own seats and temperature table (2026-12, Elantra CN7): front seat heat on the body module means
+            // no ventilated and no rear heated seats; the newer table is LO, 17-27 °C, HI
+            if (CarClimate.bodySeats()) {
+                VehicleState.coolingMin = 0;
+                VehicleState.rearSeats = false;
+                VehicleState.rearZone = false;
+                ClimateMap.firstOn = 3;
+                m.log("front seat heat on the body module: no seat cooling or rear seat controls");
+            }
+            if (CarClimate.newTempRange()) {
+                ClimateMap.newRange = true;
+                ClimateMap.LO = 16.5;
+                ClimateMap.HI = 27.5;
+                m.log("temperature range LO, 17-27 C, HI (isNewTempRange)");
+            }
             // the wheel heater fits since the vent buttons can go on the passenger's card (1.1.4)
             VehicleState.wheelHeater = m.settingBoolean("wheel_heater", true);
             VehicleState.ventCard = "driver".equals(m.settingString("vent_card", "passenger")) ? "driver" : "passenger";

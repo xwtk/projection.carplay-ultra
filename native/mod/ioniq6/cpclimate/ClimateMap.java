@@ -34,7 +34,17 @@ final class ClimateMap {
     static final long UPPER_ON = 549, UPPER_AUTO = 550, LOWER_ON = 559, LOWER_AUTO = 560;
     static final long DRIVER_SEAT_LEVEL = 1026, DRIVER_SEAT_ON = 1027, PASSENGER_SEAT_LEVEL = 1030, PASSENGER_SEAT_ON = 1031;
     /** CarPlay's range: its ends show as LO and HI, as the car's do below 62 °F and above 90 °F */
-    static final double LO = 16.0, HI = 32.5;
+    static volatile double LO = 16.0, HI = 32.5;
+    /**
+     * the car's newer temperature table (CarClimate.newTempRange; Elantra CN7): LO below 17, 17-27 °C, HI above, set as
+     * DATCFlag's TEMP_LOW (1) and TEMP_HIGH (0xfe), the values the car reports at its ends (2026-12-12)
+     */
+    static volatile boolean newRange;
+    static final int TEMP_LOW = 1, TEMP_HIGH = 0xfe;
+    /** the seat level a seat goes to when turned on with no level known (3 on cars with body-module seats: their button's first step) */
+    static volatile long firstOn = 1;
+    /** the car's fresh air (not recirculating) intake value, as it reports it (2 until it does; 0 on the Elantra CN7) */
+    static volatile int freshIntake = 2;
     static final int TEMP_NORMAL = 0xffff;
     /** not Float.NaN: javac writes that as the literal 0x7fc00000, which the porter takes for a resource id */
     static final float NAN = Float.parseFloat("NaN");
@@ -82,7 +92,10 @@ final class ClimateMap {
             v.put(FRONT_WINDOW_HEATING, r.defrost == 1 ? 1L : 0L);
         }
         if (r.rearDefog >= 0) v.put(REAR_WINDOW_HEATING, r.rearDefog == 1 ? 1L : 0L);
-        if (known(r.intake)) v.put(RECIRCULATION, r.intake == 1);
+        if (known(r.intake)) {
+            v.put(RECIRCULATION, r.intake == 1);
+            if (r.intake == 0 || r.intake == 2) freshIntake = (int) r.intake;
+        }
         if (known(r.mode)) vents(v, (int) r.mode);
         boolean celsius = r.unit == CELSIUS;
         // with the climate off the car reports 17.0 (its LO) and display state 0xff instead of its setpoint
@@ -418,7 +431,7 @@ final class ClimateMap {
             } else if (iid == REAR_WINDOW_HEATING && v instanceof Long) {
                 out.add(new Command(REAR, (Long) v > 0 ? 1 : 0, 0, 0));
             } else if (iid == RECIRCULATION && v instanceof Boolean) {
-                out.add(new Command(VR, 11, (Boolean) v ? 1 : 2, 0));
+                out.add(new Command(VR, 11, (Boolean) v ? 1 : freshIntake, 0));
             } else if ((iid == PASSENGER_ON || iid == PASSENGER_ZONE_ON) && v instanceof Boolean) {
                 // the passenger zone off is the car's Driver Only; turning it on while the system is off
                 // starts the system first (unless the phone turned hvacOn on in the same write)
@@ -490,13 +503,13 @@ final class ClimateMap {
         boolean cooling = cooling();
         if (onOff) {
             if (!(v instanceof Boolean)) return null;
-            long last = number(level, 1);
+            long last = number(level, firstOn);
             l = (Boolean) v ? (last != 0 && (cooling || last > 0) ? last : 1) : 0;
         } else {
             if (!(v instanceof Long)) return null;
             l = (Long) v;
         }
-        l = Math.max(cooling ? -4 : 0, Math.min(3, l));
+        l = Math.max(cooling && VehicleState.coolingMin < 0 ? -4 : 0, Math.min(3, l));
         if (l < 0) return new Command(SEAT, code, coolingState(l), 0);
         return new Command(SEAT, code, l == 0 ? 2 : (int) l + 5, 0);
     }
@@ -538,6 +551,11 @@ final class ClimateMap {
 
     /** a CarPlay °C setpoint as DATCService's raw °C ((°C - 14) * 2), inside 17-32 °C */
     static int celsiusRaw(double c) {
+        if (newRange) {
+            if (c <= LO) return TEMP_LOW;
+            if (c >= HI) return TEMP_HIGH;
+            return (int) Math.max(6, Math.min(26, Math.round(c * 2) - 28));
+        }
         return (int) Math.max(6, Math.min(36, Math.round(c * 2) - 28));
     }
 
